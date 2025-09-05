@@ -1,0 +1,233 @@
+import os
+import time
+import json
+import hashlib
+import pymongo
+import threading
+import urllib.parse
+import pandas as pd
+from pathlib import Path
+from parsel import Selector
+from datetime import datetime
+from curl_cffi import requests
+# from concurrent.futures import ThreadPoolExecutor, as_completed
+
+results_list = []
+
+MAX_THREADS = 30
+scrape_date = datetime.now().strftime("%d-%m-%Y")
+export_date = datetime.now().strftime("%d_%m_%Y")
+
+#TODO:: Mongo Connection string
+MONGO_URI = "mongodb://localhost:27017"
+DB_NAME = "abcfws_US_feasiblity"
+COLLECTION_INPUT = "sitemaps_inputs"
+COLLECTION_OUTPUT = "sitemaps_output"
+
+# TODO:: Pagesave conection path
+try:
+    PAGESAVE_PATH = Path(f"D:/Danesh/abcfws/product_page_data/{export_date}")
+    PAGESAVE_PATH.mkdir(parents=True, exist_ok=True)
+except Exception as e:
+    print(e)
+
+def pagesave_portion(join_path, fetch_Product_URL):
+    try:
+        attempts = 0
+        max_attempts = 3
+        my_selector = ''
+
+        while attempts < max_attempts and not my_selector:
+            try:
+                headers = {
+                    'accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7',
+                    'accept-language': 'en-US,en;q=0.9',
+                    'cache-control': 'max-age=0',
+                    'priority': 'u=0, i',
+                    'referer': 'https://abcfws.com/nikolai-vodka/670002',
+                    'sec-ch-ua': '"Not;A=Brand";v="99", "Google Chrome";v="139", "Chromium";v="139"',
+                    'sec-ch-ua-mobile': '?0',
+                    'sec-ch-ua-platform': '"Windows"',
+                    'sec-fetch-dest': 'document',
+                    'sec-fetch-mode': 'navigate',
+                    'sec-fetch-site': 'same-origin',
+                    'sec-fetch-user': '?1',
+                    'upgrade-insecure-requests': '1',
+                    'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36',
+                    'cookie': 'SF-CSRF-TOKEN=b637e6a3-e2dd-4fb1-9f64-a12a81aa4138; fornax_anonymousId=61e355d2-6f22-4603-b15d-fe8bf4918781; athena_short_visit_id=68269fa5-4e0a-4b6b-a0ed-9da5ffb1435f:1756210477; XSRF-TOKEN=1f468398fd162f80e381460b5cdc6aae84618eee87bfd4c2e32021cde85b20f9; SHOP_SESSION_TOKEN=ee2dfae4-3b15-494e-b6af-f7a9808fb986; _shg_session_id=eecbbfc2-0f3c-4621-a8db-3e1278d2e0fe; _shg_user_id=53cb67e9-9a3f-4848-b860-0d13fa197755; BVBRANDID=b89fa080-1973-4bd2-b889-d04f0b7ddd73; BVBRANDSID=98422b88-6f7b-48f1-932b-29effb6f0ad1; ssUserId=de34500c-f575-4d8c-a710-bc40e86daaa4; ssSessionId=f9fce657-fa34-4d12-b2dc-b26f462b9b16; tracking-preferences={%22version%22:1%2C%22destinations%22:{}%2C%22custom%22:{%22marketingAndAnalytics%22:true%2C%22advertising%22:true%2C%22functional%22:true}}; bc_consent=%7B%22allow%22%3A%5B2%2C3%2C4%5D%2C%22deny%22%3A%5B%5D%7D; _gcl_au=1.1.921051517.1756210481; _ga=GA1.1.1137045532.1756210480; _isuid=de34500c-f575-4d8c-a710-bc40e86daaa4; ssSessionIdNamespace=60c3a0cb-df5f-4819-837a-e796d888fdc4; ndp_session_id=0819f350-de3e-48d9-a606-596bbeb0c71b; _pin_unauth=dWlkPU5UUTJZVEV4TTJVdFpqSm1ZUzAwWmpVMUxUbGxNVFV0TVRRME56azVaVGt4TldFNA; lastVisitedCategory=70; STORE_VISITOR=1; _fbp=fb.1.1756210836163.146035218494767271; BVImplmain_site=11302; __cf_bm=81Kt.xaJBeUamPnakpabjAzhKsSPHZihRQdr.hPCZyQ-1756210929-1.0.1.1-gl9xHUKQjy_RrRpDFsz3xN4GYyfTivBPW_9Hq55X7C7a_GVLN.1SnW5qi7e8aEH7xVJ1l9Qv5FrNMm1q_twDWDGOgbgUqbNDcMa_nDA1_UI; ssViewedProducts=670002%2C104902%2C665343; pageviewCount=8; __kla_id=eyJjaWQiOiJOV1E0TXpCa1lqa3RNMlpqTXkwMFltSmxMV0poTVRFdE56azJObVl3TlRaak5tUmkiLCIkcmVmZXJyZXIiOnsidHMiOjE3NTYyMTA0NzksInZhbHVlIjoiIiwiZmlyc3RfcGFnZSI6Imh0dHBzOi8vYWJjZndzLmNvbS90aGMvY3Jlc2NlbnQtOS10aGMtMTBtZy1zb3VyLXdhdGVybWVsb24vNjY1MzQzIn0sIiRsYXN0X3JlZmVycmVyIjp7InRzIjoxNzU2MjExNTg1LCJ2YWx1ZSI6IiIsImZpcnN0X3BhZ2UiOiJodHRwczovL2FiY2Z3cy5jb20vdGhjL2NyZXNjZW50LTktdGhjLTEwbWctc291ci13YXRlcm1lbG9uLzY2NTM0MyJ9fQ==; _tq_id.TV-5418549081-1.39a7=6ec37d0b1b4a5c6d.1756210485.0.1756211586..; _uetsid=4044b150827611f091d6df62dfbfce4f; _uetvid=4044d640827611f099f45b7d8e954856; Shopper-Pref=2C56A63C7F26530AAE2B8D1B49A498E0F76FB386-1756816386433-x%7B%22cur%22%3A%22USD%22%2C%22funcConsent%22%3Atrue%7D; _ga_PZJG3NLE56=GS2.1.s1756210479$o1$g1$t1756211587$j56$l0$h0',
+                }
+                url = fetch_Product_URL
+                response = requests.get(url=url,
+                                        headers=headers,
+                                        )
+
+                if response.status_code == 200 and (
+                        "productView-title" in response.text and "productView-info productView-info--sku" in response.text):
+                    try:
+                        with open(join_path, "w", encoding="utf-8") as file:
+                            file.write(response.text)
+                        my_selector = response.text
+                    except Exception as e:
+                        print(f"File write error: {e}")
+            except Exception as e:
+                print(f"Request error: {e}")
+            attempts += 1
+            if not my_selector:
+                time.sleep(2)
+        return my_selector
+    except Exception as e:
+        return ""
+
+
+def process_task(fetch_Product_URL,fetch_sku,fetch_name,fetch_custom_item_size,fetch_msrp,fetch_price,fetch_imageUrl,fetch_ss_in_stock):
+    Product_hashed_id = hashlib.sha256(fetch_Product_URL.encode()).hexdigest()
+    page_name = f"{Product_hashed_id}_{fetch_sku}_{fetch_name}.html"
+    join_path = PAGESAVE_PATH / page_name
+
+    if os.path.exists(join_path):
+        my_selector = open(join_path, "r", encoding="utf-8").read()
+    else:
+        my_selector = pagesave_portion(join_path, fetch_Product_URL)
+
+    if my_selector:
+        my_content = Selector(text=my_selector)
+
+        item = {}
+
+        item['product_id'] = fetch_sku
+        item['url'] = fetch_Product_URL
+
+        # Product Name
+        try:
+            product_name_check = fetch_name
+            item['product_name'] = product_name_check.strip() if product_name_check else "N/A"
+        except:
+            ...
+
+        # Product size
+        try:
+            product_size_check = fetch_custom_item_size
+            item['product_size'] = product_size_check.strip() if product_size_check else "N/A"
+        except:
+            ...
+
+        # Product description
+        try:
+            product_description_check = my_content.xpath('//div[@class="product-description-summary"]/text()').get()
+            item['description'] = product_description_check.strip() if product_description_check else "N/A"
+        except:
+            ...
+
+        # mrp // Price // currency
+        try:
+            mrp = fetch_msrp
+            Price = fetch_price
+            if mrp and Price:
+                if mrp == Price:
+                    item['mrp'] = "N/A"
+                    item['price'] = Price.replace("$","")
+                else:
+                    item['mrp'] = mrp.replace("$", "")
+                    item['price'] = Price.replace("$", "")
+            elif mrp and not Price:
+                item['mrp'] = "N/A"
+                item['price'] = mrp.replace("$", "")
+            item['currency'] = '$'
+        except:
+            ...
+
+        # Product Image url
+        try:
+            img_contain = fetch_imageUrl
+            item['image'] = img_contain if img_contain else "N/A"
+        except:
+            ...
+
+
+        # instack
+        try:
+            item['instock'] = True if int(fetch_ss_in_stock) > 0 else False
+        except:
+            ...
+
+        try:
+            store_address_check1 = my_content.xpath('//div[@class="location-item__left"]/h3/text()').get()
+            store_address_check2 = my_content.xpath('//div[@class="location-item__left"]/p[@class="location-item__address"]/text()').getall()
+
+            # Clean up and join multiple parts of store_address_check2
+            store_address_check2_clean = "".join([addr.strip() for addr in store_address_check2 if addr.strip()])
+
+            # Combine both parts
+            if store_address_check1 and store_address_check2_clean:
+                store_address = f"{store_address_check1}, {store_address_check2_clean}"
+            elif store_address_check1:
+                store_address = store_address_check1.strip()
+            elif store_address_check2_clean:
+                store_address = store_address_check2_clean
+            else:
+                store_address = "N/A"
+
+            item['store_address'] = "ABC #148 - Sebring, 2311 U S Hwy 27 North, Sebring, FL 33870"
+        except:
+            item['store_address'] = "N/A"
+
+        # zipcode
+        try:
+            zipcode_check = "95825"
+            zipcode =zipcode_check.strip() if zipcode_check else "N/A"
+            item['zipcode'] = zipcode
+        except:
+            ...
+
+        # store_id
+        try:
+            store_id = my_content.xpath('//h3/@data-store-id').get()
+            item['store_id'] = store_id.strip() if store_id else "N/A"
+        except:
+            ...
+
+
+        # scrape_date
+        # item['scrape_date'] = scrape_date
+        results_list.append(item)
+        print("Appended ......")
+
+
+def main():
+    threads = []
+
+    client = pymongo.MongoClient(MONGO_URI)
+    db = client[DB_NAME]
+    collection_ip = db[COLLECTION_INPUT]
+    pending_tasks = list(collection_ip.find({"status": "pending"}))
+
+    if not pending_tasks:
+        print("No pending tasks found.")
+        return
+
+    for task in pending_tasks:
+        fetch_url = task.get("url", "")
+        fetch_sku = task.get("sku", "")
+        fetch_name = task.get("name", "")
+        fetch_custom_item_size = task.get("custom_item_size", "")
+        fetch_msrp = task.get("msrp", "")
+        fetch_price = task.get("price", "")
+        fetch_imageUrl = task.get("imageUrl", "")
+        fetch_ss_in_stock = task.get("ss_in_stock", "")
+        thread = threading.Thread(target=process_task, args=(fetch_url,fetch_sku,fetch_name,fetch_custom_item_size,fetch_msrp,fetch_price,fetch_imageUrl,fetch_ss_in_stock))
+        thread.start()
+        threads.append(thread)
+
+    for thread in threads:
+        thread.join()
+
+    print("All tasks completed.")
+
+
+if __name__ == '__main__':
+    main()
+    # Export to Excel
+    df = pd.DataFrame(results_list)
+    output_path = f"abcfws_Sample_{export_date}.xlsx"
+    df.to_excel(output_path, index=False)
+    print(f"Excel file saved to {output_path}")
